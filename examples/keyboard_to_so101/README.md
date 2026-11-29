@@ -1,15 +1,16 @@
 # Keyboard control for an SO-101 follower
 
-Run from the LeRobot repository, using the same port and ID as calibration:
+Copy `.env.example` to `.env` in this folder and set `ROBOT_PORT` (find it with
+`lerobot-find-port`) and `ROBOT_ID` (the ID you calibrated with). `.env` is
+git-ignored, so your port stays out of commits. Set `PYTHON` to reuse an existing
+environment instead of the repository's `.venv`. Then, from any directory:
 
 ```bash
-uv run python examples/keyboard_to_so101/teleoperate.py \
-  --port=/dev/tty.usbmodemXXXXXXXX \
-  --id=my_awesome_follower_arm
+bash examples/keyboard_to_so101/run.sh
 ```
 
-Find the port with `lerobot-find-port`. To reuse an existing environment instead of
-the repository's `.venv`, run the same script with that environment's `python`.
+Extra arguments pass through, e.g. `run.sh --step=0.5`. To skip `.env`, call
+`teleoperate.py --port=... --id=...` directly.
 
 Keep the terminal focused. This uses LeRobot's `TerminalKeyListener`, so it needs
 an interactive macOS/Linux terminal and no global keyboard capture permissions.

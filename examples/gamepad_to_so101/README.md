@@ -1,8 +1,9 @@
 # SO-101 gamepad setup using the existing LeRobot script
 
 This configuration runs `lerobot.rl.gym_manipulator` with Cartesian inverse
-kinematics. It uses SDL's standardized input layout, verified with a Nintendo
-Switch Pro Controller on macOS. It does not run a learned policy.
+kinematics for coordinated position, tilt, and roll control. It uses SDL's standardized
+input layout with a Nintendo Switch Pro Controller on macOS. The orientation controller
+has numerical URDF tests; physical operation still needs verification. It does not run a learned policy.
 
 For day-to-day operation (controls, pre-run checklist, troubleshooting), see
 [USAGE.md](./USAGE.md).
@@ -26,17 +27,17 @@ on subsequent setup runs. Setup does not connect to the follower.
 
 ## Launch
 
-Edit `so101_gamepad.json` first: set `env.robot.port` to your follower's serial
-port (`lerobot-find-port`) and `env.robot.id` to its saved calibration ID. The
-config uses degree coordinates, no cameras, and no fixed reset pose.
-
-From the repository root:
+Copy `.env.example` to `.env` in this folder and set `ROBOT_PORT` (find it with
+`lerobot-find-port`) and `ROBOT_ID` (the follower's calibration ID). `.env` is
+git-ignored; `run.sh` passes both values over the placeholder port in
+`so101_gamepad.json`. The config uses degree coordinates, no cameras, and no fixed
+reset pose.
 
 ```bash
-uv run --no-project --python .venv-gamepad/bin/python \
-  python -m lerobot.rl.gym_manipulator \
-  --config_path=examples/gamepad_to_so101/so101_gamepad.json
+bash examples/gamepad_to_so101/run.sh
 ```
+
+Extra arguments pass through to `gym_manipulator`, e.g. `run.sh --env.fps=10`.
 
 The configuration uses `mode: null`, so no dataset is recorded or uploaded.
 Movement is expressed in the robot base frame, at up to 2 mm per axis per cycle
@@ -50,10 +51,11 @@ are geometric limits, not collision avoidance; check the surrounding workspace.
 | Left stick up/down | X forward/back |
 | Left stick left/right | Y left/right |
 | Right stick up/down | Z up/down |
-| ZL / ZR while holding R | Gripper decrease / increase |
-| D-pad up / down while holding R | Tilt wrist up / down (`wrist_flex`) |
-| D-pad left / right while holding R | Roll wrist (`wrist_roll`) |
-| Release R | Return to the script's neutral action |
+| Hold L + right stick up/down | Tilt gripper up/down, with IK compensating tip position |
+| Right stick left/right | Roll gripper |
+| ZL / ZR while holding R | Open / close gripper |
+| D-pad up/down, left/right while holding R | Alternative tilt / roll input through the same pose IK |
+| Release R | Hold the last commanded pose and gripper position |
 | Minus or Ctrl-C | Exit, disconnect, release motor torque |
 
 Support the arm before exiting. Direction follows the robot base coordinates;
@@ -63,6 +65,16 @@ retain the existing episode failure/rerecord/success controls; use Minus to quit
 
 The original pygame and HID reader defaults remain available. This config selects
 `env.teleop.use_sdl_controller=true` to avoid hard-coded raw button indices.
+
+Tilt is in the arm's bending plane; roll is about the gripper's approach axis.
+IK moves shoulder, elbow, and wrist together, prioritizing tip position. The arm's
+five pose joints cannot realize arbitrary XYZ plus yaw/pitch/roll: heading follows
+the base joint during sideways motion. At joint/workspace limits, a requested motion
+may stop. Orientation speed is up to 30°/s, scaled by the control period.
+
+Orientation and the L modifier are enabled only for manual `mode: null` operation.
+Recording/replay keep the existing XYZ + gripper action format; right-stick vertical
+remains Z and orientation inputs are ignored there.
 
 ## Startup communication errors
 

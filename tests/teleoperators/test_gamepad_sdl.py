@@ -89,6 +89,51 @@ def test_deadzone_suppresses_drift(reader):
     assert reader.get_deltas() == (0.0, 0.0, 0.0)
 
 
+def test_pose_mode_routes_right_stick_between_height_and_tilt(reader):
+    reader.pose_control_enabled = True
+    held = {pygame.CONTROLLER_BUTTON_RIGHTSHOULDER}
+    reader.controller.get_button.side_effect = lambda key: key in held
+    reader.controller.get_axis.side_effect = lambda key: (
+        -16384 if key == pygame.CONTROLLER_AXIS_RIGHTY else 0
+    )
+    reader.update()
+    assert reader.get_deltas() == (0.0, 0.0, 0.5)
+    assert reader.get_orientation_deltas() == (0.0, 0.0)
+    held.add(pygame.CONTROLLER_BUTTON_LEFTSHOULDER)
+    reader.update()
+    assert reader.get_deltas() == (0.0, 0.0, 0.0)
+    assert reader.get_orientation_deltas() == (-0.5, 0.0)
+    held.remove(pygame.CONTROLLER_BUTTON_LEFTSHOULDER)
+    reader.update()
+    assert reader.get_deltas() == (0.0, 0.0, 0.5)
+
+
+def test_orientation_requires_deadman_and_manual_pose_mode(reader):
+    held = {pygame.CONTROLLER_BUTTON_RIGHTSHOULDER}
+    reader.controller.get_button.side_effect = lambda key: key in held
+    reader.controller.get_axis.side_effect = lambda key: (
+        16384 if key == pygame.CONTROLLER_AXIS_RIGHTX else 0
+    )
+    reader.update()
+    assert reader.get_orientation_deltas() == (0.0, 0.0)
+    reader.pose_control_enabled = True
+    assert reader.get_orientation_deltas() == (0.0, 0.5)
+    held.clear()
+    reader.update()
+    assert reader.get_orientation_deltas() == (0.0, 0.0)
+
+
+def test_recording_mapping_ignores_orientation_modifier(reader):
+    reader.controller.get_button.return_value = True
+    reader.controller.get_axis.side_effect = lambda key: (
+        -16384 if key == pygame.CONTROLLER_AXIS_RIGHTY else 0
+    )
+    # No manual pose mode: L must not change recorded XYZ action semantics.
+    reader._orientation_mode = True
+    assert reader.get_deltas() == (0.0, 0.0, 0.5)
+    assert reader.get_orientation_deltas() == (0.0, 0.0)
+
+
 @pytest.mark.parametrize(
     "axis, command",
     [(pygame.CONTROLLER_AXIS_TRIGGERLEFT, "open"), (pygame.CONTROLLER_AXIS_TRIGGERRIGHT, "close")],

@@ -1,0 +1,46 @@
+{
+  "_comment": "Copy to config.json and measure every value marked TODO on your arm. Lengths in metres, poses 4x4 in the URDF gripper_frame_link.",
+  "urdf": "SO101/so101_new_calib.urdf",
+  "robot": {
+    "port": "/dev/tty.usbmodemXXXX",
+    "id": "my_follower_arm"
+  },
+  "_cameras": "OpenCV indices (macOS can renumber them when an iPhone or USB camera is plugged in; re-check with lerobot-find-cameras opencv). Frames are downscaled to send_width before sending.",
+  "cameras": {
+    "wrist": {
+      "type": "opencv",
+      "index_or_path": 0
+    },
+    "external": {
+      "type": "opencv",
+      "index_or_path": 1
+    }
+  },
+  "send_width": 640,
+  "_T_frame_tcp": "EASG's TCP in gripper_frame_link. Measured: the moving jaw appears on the RIGHT of the wrist image, and in the URDF it is on gripper_frame_link -X, so EASG +X (right in the image) = frame -X: 180 deg about the approach (Z). Origin midway between the jaw tips (frame x -0.008), at frame z 0 (about 7 mm behind the very tips).",
+  "T_frame_tcp": [[-1, 0, 0, -0.008], [0, -1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]],
+  "_wrist_intrinsics": "TODO: prefer a calibrated {\"K\": [[fx,0,cx],[0,fy,cy],[0,0,1]]} at the streamed resolution; hfov_deg is a rough fallback.",
+  "wrist_intrinsics": {
+    "hfov_deg": 70
+  },
+  "_gripper": "LeRobot gripper units (0..100) when fully open / closed, and the jaw opening at fully open. TODO: measure.",
+  "gripper_open_pos": 100,
+  "gripper_closed_pos": 0,
+  "gripper_max_width_m": 0.07,
+  "max_translation_m": 0.03,
+  "max_rotation_deg": 30,
+  "_ik": "Position-first IK (orientation weight 0.01): on the recorded poses it accepts every 3 cm move and 30/10 deg Z/Y rotation, worst position miss 0.64 cm.",
+  "ik_position_tol_m": 0.01,
+  "ik_rotation_tol_deg": 15,
+  "ik_orientation_weight": 0.01,
+  "max_joint_change_deg": 40,
+  "joint_speed_deg_s": 20,
+  "_settle": "After each move, arm joints are nudged by up to max_sag_correction_deg in total until within settle_tol_deg (gravity sag).",
+  "settle_tol_deg": 1,
+  "max_sag_correction_deg": 6,
+  "settle_timeout_s": 3,
+  "_ready_joints": "Arm joints (LeRobot degrees: pan, lift, elbow, wrist_flex, wrist_roll) moved to after you arm, and the start pose restored before torque is released. Gripper tip ~28 cm forward, ~10 cm up, pointing down.",
+  "ready_joints": [0, 0, -10, 80, 0],
+  "_T_tcp_wrist_cam": "Wrist camera optical frame (OpenCV: +X right, +Y down, +Z forward) in EASG's TCP frame. EASG defines the TCP axes by the wrist image, so the rotation is identity. Translation from the fingertips seen at pixel (287, 246) (midpoint between the two jaw tips) of the 640x360 wrist image, assuming the lens is 8 cm behind them along the view: TODO measure that 8 cm and rescale all three numbers by (measured / 0.08).",
+  "T_tcp_wrist_cam": [[1, 0, 0, 0.0058], [0, 1, 0, -0.0116], [0, 0, 1, -0.08], [0, 0, 0, 1]]
+}

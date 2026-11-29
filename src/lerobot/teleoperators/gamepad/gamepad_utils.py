@@ -337,7 +337,8 @@ SDL_TRIGGER_THRESHOLD = 16384
 class SDLGamepadController(InputController):
     """Standardized SDL layout; R enables motion, ZL opens and ZR closes the gripper.
 
-    While R is held, the D-pad jogs the wrist: up/down bends it, left/right rolls it.
+    In manual pose mode, right horizontal rolls and L + right vertical tilts through IK.
+    The D-pad supplies alternative tilt/roll input while R is held.
     """
 
     def __init__(self, deadzone=0.25):
@@ -349,6 +350,9 @@ class SDLGamepadController(InputController):
         self.deadzone = deadzone
         self._pressed = set()
         self.wrist_flex_command = self.wrist_roll_command = 0
+        # Enabled only by the manual pose-IK pipeline; recorded actions remain XYZ + gripper.
+        self.pose_control_enabled = False
+        self._orientation_mode = False
 
     def start(self):
         # macOS delivers controller input only to the foreground app; the terminal is foreground, not Python.
@@ -384,6 +388,7 @@ class SDLGamepadController(InputController):
         button = self.controller.get_button
         # SDL maps Nintendo R to RIGHTSHOULDER, independently of raw joystick button IDs.
         self.intervention_flag = bool(button(pygame.CONTROLLER_BUTTON_RIGHTSHOULDER))
+        self._orientation_mode = bool(button(pygame.CONTROLLER_BUTTON_LEFTSHOULDER))
         trigger = self.controller.get_axis
         self.open_gripper_command = trigger(pygame.CONTROLLER_AXIS_TRIGGERLEFT) > SDL_TRIGGER_THRESHOLD
         self.close_gripper_command = trigger(pygame.CONTROLLER_AXIS_TRIGGERRIGHT) > SDL_TRIGGER_THRESHOLD
@@ -411,14 +416,31 @@ class SDLGamepadController(InputController):
         self._pressed = pressed
 
     def get_deltas(self):
-        def axis(index):
-            value = self.controller.get_axis(index) / 32768.0
-            return 0.0 if abs(value) < self.deadzone else value
-
         return (
-            -axis(pygame.CONTROLLER_AXIS_LEFTY),
-            -axis(pygame.CONTROLLER_AXIS_LEFTX),
-            -axis(pygame.CONTROLLER_AXIS_RIGHTY),
+            -self._axis(pygame.CONTROLLER_AXIS_LEFTY),
+            -self._axis(pygame.CONTROLLER_AXIS_LEFTX),
+            0.0
+            if self.pose_control_enabled and self._orientation_mode
+            else -self._axis(pygame.CONTROLLER_AXIS_RIGHTY),
+        )
+
+    def _axis(self, index):
+        value = self.controller.get_axis(index) / 32768.0
+        return 0.0 if abs(value) < self.deadzone else value
+
+    def get_orientation_deltas(self):
+        """Normalized (tilt, roll) speeds; L routes right-stick vertical from Z to tilt.
+
+        The D-pad remains an alternative orientation input, interpreted by pose IK rather than
+        changing wrist joints directly. R gates both analog and D-pad orientation commands.
+        """
+        if not self.pose_control_enabled or not self.intervention_flag:
+            return 0.0, 0.0
+        tilt = self._axis(pygame.CONTROLLER_AXIS_RIGHTY) if self._orientation_mode else 0.0
+        roll = self._axis(pygame.CONTROLLER_AXIS_RIGHTX)
+        return (
+            max(-1.0, min(1.0, tilt + self.wrist_flex_command)),
+            max(-1.0, min(1.0, roll + self.wrist_roll_command)),
         )
 
     def get_wrist_deltas(self):

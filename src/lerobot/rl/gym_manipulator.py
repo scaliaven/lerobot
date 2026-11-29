@@ -58,14 +58,15 @@ from lerobot.robots import (  # noqa: F401
     so_follower,
 )
 from lerobot.robots.robot import Robot
+from lerobot.robots.so_follower.gamepad_kinematic_processor import SO101GamepadPoseIK
 from lerobot.robots.so_follower.robot_kinematic_processor import (
     EEBoundsAndSafety,
     EEReferenceAndDelta,
     ForwardKinematicsJointsToEEObservation,
     GripperVelocityToJoint,
     InverseKinematicsRLStep,
-    WristJogStep,
 )
+from lerobot.robots.utils import release_robot
 from lerobot.teleoperators import (
     gamepad,  # noqa: F401
     keyboard,  # noqa: F401
@@ -301,34 +302,6 @@ class RobotEnv(gym.Env):
         return self._raw_joint_positions
 
 
-def release_robot(robot: Robot) -> None:
-    """Disconnect a robot, releasing its bus and cameras one by one when a full disconnect is not possible.
-
-    `SOFollower.is_connected` also requires every camera, so a robot whose serial bus is open but whose
-    camera failed reports itself as disconnected and would otherwise keep its port open and torque on.
-    """
-    if robot.is_connected:
-        try:
-            robot.disconnect()
-            return
-        except Exception:
-            logging.exception("Robot disconnect failed; releasing its bus and cameras individually")
-    bus = getattr(robot, "bus", None)
-    if bus is not None and bus.is_connected:
-        try:
-            bus.disconnect(getattr(robot.config, "disable_torque_on_disconnect", True))
-        except Exception:
-            logging.exception("Disabling torque failed; closing the serial port anyway")
-            if bus.is_connected:
-                bus.disconnect(disable_torque=False)
-    for camera in getattr(robot, "cameras", {}).values():
-        if camera.is_connected:
-            try:
-                camera.disconnect()
-            except Exception:
-                logging.exception("Failed to disconnect camera %s", camera)
-
-
 def make_robot_env(cfg: HILSerlRobotEnvConfig) -> tuple[gym.Env, Any]:
     """Create robot environment from configuration.
 
@@ -402,7 +375,7 @@ def make_processors(
     teleop_device: Teleoperator | None,
     cfg: HILSerlRobotEnvConfig,
     device: str = "cpu",
-    enable_wrist_jog: bool = False,
+    enable_gamepad_pose: bool = False,
 ) -> tuple[
     DataProcessorPipeline[EnvTransition, EnvTransition], DataProcessorPipeline[EnvTransition, EnvTransition]
 ]:
@@ -413,8 +386,8 @@ def make_processors(
         teleop_device: Teleoperator device for intervention.
         cfg: Processor configuration.
         device: Target device for computations.
-        enable_wrist_jog: Let a controller with wrist jog input (the SDL gamepad's D-pad) drive the
-            wrist joints. The jog is not part of the teleop action, so keep it off when actions are recorded.
+        enable_gamepad_pose: Enable coordinated SO-101 tilt/roll for manual SDL control only.
+            Orientation is not represented by the policy action, so keep it off for recording/replay.
 
     Returns:
         Tuple of (environment processor, action processor).
@@ -542,48 +515,66 @@ def make_processors(
 
     # Replace InverseKinematicsProcessor with new kinematic processors
     if cfg.processor.inverse_kinematics is not None and kinematics_solver is not None:
-        ee_reference_step = EEReferenceAndDelta(
-            kinematics=kinematics_solver,
-            end_effector_step_sizes=cfg.processor.inverse_kinematics.end_effector_step_sizes,
-            motor_names=motor_names,
-            use_latched_reference=False,
-            use_ik_solution=True,
-        )
-        ik_step = InverseKinematicsRLStep(
-            kinematics=kinematics_solver, motor_names=motor_names, initial_guess_current_joints=False
-        )
-        # Add EE bounds and safety processor
         inverse_kinematics_steps = [
             MapTensorToDeltaActionDictStep(
                 use_gripper=cfg.processor.gripper.use_gripper if cfg.processor.gripper is not None else False
             ),
             MapDeltaActionToRobotActionStep(),
-            ee_reference_step,
-            EEBoundsAndSafety(
-                end_effector_bounds=cfg.processor.inverse_kinematics.end_effector_bounds,
-            ),
-            GripperVelocityToJoint(
-                clip_max=cfg.processor.max_gripper_pos,
-                speed_factor=1.0,
-                discrete_gripper=True,
-            ),
-            ik_step,
         ]
-        # Controllers that report wrist jog input (the SDL gamepad's D-pad) also drive the wrist joints.
+        gripper_step = GripperVelocityToJoint(
+            clip_max=cfg.processor.max_gripper_pos,
+            speed_factor=1.0,
+            discrete_gripper=True,
+        )
+        # Manual SDL orientation uses pose IK, never a wrist-joint override after IK. Policies and
+        # recordings keep the existing XYZ + gripper schema and the original right-stick Z mapping.
         gamepad_input = getattr(teleop_device, "gamepad", None)
-        if hasattr(gamepad_input, "get_wrist_deltas") and not enable_wrist_jog:
-            logging.warning("D-pad wrist jog is disabled here: recorded actions cannot represent it")
-        elif hasattr(gamepad_input, "get_wrist_deltas"):
-            inverse_kinematics_steps.append(
-                WristJogStep(
-                    kinematics=kinematics_solver,
-                    motor_names=motor_names,
-                    ee_reference_step=ee_reference_step,
-                    ik_step=ik_step,
-                    get_wrist_deltas=gamepad_input.get_wrist_deltas,
-                    end_effector_bounds=cfg.processor.inverse_kinematics.end_effector_bounds,
-                    max_relative_target=getattr(cfg.robot, "max_relative_target", None),
-                )
+        manual_pose = enable_gamepad_pose and hasattr(gamepad_input, "get_orientation_deltas")
+        if hasattr(gamepad_input, "get_orientation_deltas"):
+            gamepad_input.pose_control_enabled = False
+            if not manual_pose:
+                logging.warning("Gamepad orientation is disabled here: recorded actions cannot represent it")
+        if manual_pose:
+            # SO-100 and SO-101 configs are aliases of the same registered class; its `type`
+            # property may report either name even when the JSON selected so101_follower.
+            if cfg.robot.type not in ("so100_follower", "so101_follower") or not cfg.robot.use_degrees:
+                raise ValueError("Manual gamepad pose IK requires an SO follower with use_degrees=true")
+            gamepad_input.pose_control_enabled = True
+            inverse_kinematics_steps.extend(
+                [
+                    SO101GamepadPoseIK(
+                        kinematics=kinematics_solver,
+                        motor_names=motor_names,
+                        end_effector_step_sizes=cfg.processor.inverse_kinematics.end_effector_step_sizes,
+                        get_orientation_deltas=gamepad_input.get_orientation_deltas,
+                        is_enabled=gamepad_input.should_intervene,
+                        end_effector_bounds=cfg.processor.inverse_kinematics.end_effector_bounds,
+                        fps=cfg.fps,
+                        max_relative_target=getattr(cfg.robot, "max_relative_target", None),
+                        max_gripper_pos=cfg.processor.max_gripper_pos,
+                    ),
+                ]
+            )
+        else:
+            inverse_kinematics_steps.extend(
+                [
+                    EEReferenceAndDelta(
+                        kinematics=kinematics_solver,
+                        end_effector_step_sizes=cfg.processor.inverse_kinematics.end_effector_step_sizes,
+                        motor_names=motor_names,
+                        use_latched_reference=False,
+                        use_ik_solution=True,
+                    ),
+                    EEBoundsAndSafety(
+                        end_effector_bounds=cfg.processor.inverse_kinematics.end_effector_bounds,
+                    ),
+                    gripper_step,
+                    InverseKinematicsRLStep(
+                        kinematics=kinematics_solver,
+                        motor_names=motor_names,
+                        initial_guess_current_joints=False,
+                    ),
+                ]
             )
         action_pipeline_steps.extend(inverse_kinematics_steps)
         action_pipeline_steps.append(RobotActionToPolicyActionProcessorStep(motor_names=motor_names))
@@ -885,9 +876,9 @@ def main(cfg: GymManipulatorConfig) -> None:
     """Main entry point for gym manipulator script."""
     env, teleop_device = make_robot_env(cfg.env)
     try:
-        # Wrist jog is not part of the recorded action, so allow it only for plain teleoperation.
+        # Orientation is not part of the recorded action, so allow it only for plain teleoperation.
         env_processor, action_processor = make_processors(
-            env, teleop_device, cfg.env, cfg.device, enable_wrist_jog=cfg.mode is None
+            env, teleop_device, cfg.env, cfg.device, enable_gamepad_pose=cfg.mode is None
         )
 
         print("Environment observation space:", env.observation_space)

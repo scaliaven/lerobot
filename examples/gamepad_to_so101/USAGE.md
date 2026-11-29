@@ -3,12 +3,13 @@
 How to run and operate `so101_gamepad.json` day to day. For one-time setup
 (`.venv-gamepad`, URDF download) see [README.md](./README.md).
 
-Tested with a Nintendo Switch Pro Controller on macOS, read through SDL's
-standardized controller layout (`env.teleop.use_sdl_controller=true`).
+Uses a Nintendo Switch Pro Controller through SDL's standardized controller layout
+(`env.teleop.use_sdl_controller=true`). The new pose IK has numerical URDF tests;
+physical operation of the orientation controls still needs verification.
 
 ## Before you start
 
-1. The follower is powered, calibrated, and on the port set in `so101_gamepad.json`.
+1. The follower is powered, calibrated, and on the port set in `.env` (see README).
 2. The controller is paired over Bluetooth or plugged in by USB.
 3. **Lift the shoulder a few degrees off its folded rest by hand.** The SO-101
    URDF limits `shoulder_lift` to ±100°, and the folded rest reads about −104°.
@@ -20,31 +21,25 @@ standardized controller layout (`env.teleop.use_sdl_controller=true`).
 
 ## Launch
 
-From the repository root:
-
 ```bash
-.venv-gamepad/bin/python -m lerobot.rl.gym_manipulator \
-  --config_path=examples/gamepad_to_so101/so101_gamepad.json
+bash examples/gamepad_to_so101/run.sh
 ```
-
-Keep the trailing `\`. If the command wraps when pasted without it, the first
-line runs alone and fails with `Missing required field(s) env, dataset`.
 
 Wait for `Starting control loop at 15 FPS` before touching the controller.
 
 ## Controls
 
-**Nothing moves unless R is held.** This includes the gripper. Releasing R
-holds the last commanded pose.
+**Hold R to enable operator movement**, including the gripper. Releasing R holds
+the last commanded pose; the arm can finish moving toward that bounded target.
 
 ```text
         ZL (open gripper)                 ZR (close gripper)
-        L                                 R  (hold to enable)
+        L (hold: tilt instead of height)  R  (hold to enable)
    ┌──────────────────────────────────────────────┐
    │   Left stick                    Right stick   │
    │   ↑/↓ forward / back            ↑/↓ up / down │
-   │   ←/→ left / right                            │
-   │   D-pad ↑/↓ tilt wrist   ←/→ roll wrist       │
+   │   ←/→ left / right              ←/→ roll     │
+   │   D-pad ↑/↓ tilt        ←/→ roll             │
    │            [−] quit                           │
    └──────────────────────────────────────────────┘
 ```
@@ -55,21 +50,36 @@ holds the last commanded pose.
 | Left stick up / down | Move forward / back (X) |
 | Left stick left / right | Move left / right (Y) |
 | **Right** stick up / down | Move up / down (Z) |
+| Hold **L** + right stick up / down | Tilt gripper up / down, keeping tip position through IK |
+| Right stick left / right | Roll gripper around its approach axis |
 | ZL (trigger behind L), with R held | Open gripper |
 | ZR (trigger behind R), with R held | Close gripper |
-| D-pad up / down, with R held | Tilt the gripper up / down (`wrist_flex`, 30°/s) |
-| D-pad left / right, with R held | Roll the gripper (`wrist_roll`, 30°/s) |
+| D-pad up / down, with R held | Alternative tilt input (up to 30°/s) |
+| D-pad left / right, with R held | Alternative roll input (up to 30°/s) |
 | Minus (−) or Ctrl-C | Quit: disconnects and releases torque |
 
-The sticks move the gripper while the IK keeps its current tilt. The D-pad turns
-the wrist joints directly; the new tilt is then what the sticks hold. Large up/down
-stick moves can still change the tilt somewhat, because the 5-joint arm cannot
-hold every orientation. Tilting the wrist also moves the gripper tip a few
-centimetres, since the tip sits about 10 cm past the wrist joint.
+The sticks command the gripper pose; IK coordinates the shoulder, elbow, and wrist
+to approximately preserve tip position during tilt/roll and preserve tilt/roll during
+translation. Tilt is in the arm's bending plane, even after rolling the gripper.
+Heading follows shoulder pan during sideways motion: this five-joint arm cannot
+independently control XYZ plus all three orientation angles.
+
+Center the right stick before pressing or releasing L to switch between height and
+tilt. L switches velocity commands, so it does not reset the target pose. Both modes
+retain right-stick roll and left-stick XY. Near joint limits or singularities the
+controller stops a motion if the solver cannot keep tip error within 1 mm in the model.
+Physical tracking accuracy depends on calibration and load. Unreachable targets do
+not accumulate: the next step starts from the accepted, bounded joint command.
+
+Example: use the sticks to move above an object, center the right stick, hold L and R
+to tilt down, then center the stick and release L to lower the gripper. ZR closes it.
 
 Face buttons keep the episode controls from the HIL-SERL workflow (SDL names:
 Y = success, A = failure, B = re-record). They are not needed for plain
 teleoperation; this config does not record anything (`mode: null`).
+
+For recording/replay, orientation is disabled because the action format contains
+only XYZ + gripper. L has no effect on the mapping there; right-stick vertical stays Z.
 
 Motion is in the robot base frame, up to 2 mm per axis per cycle at 15 Hz
 (about 3 cm/s). The follower also limits each joint target to 6° from its
@@ -84,7 +94,7 @@ drops.
 | Symptom | Cause and fix |
 | --- | --- |
 | Sticks do nothing | R is not held. Hold R first, then move the stick. |
-| "Can't move up" | Up/down is the **right** stick; left stick up is forward. If the right stick with R held still doesn't lift the arm, gravity sag may be absorbing the 2 mm step: raise `end_effector_step_sizes` in the config (e.g. to `0.005`). |
+| "Can't move up" | Up/down is the **right** stick; release L to use height instead of tilt. Near joint limits the requested pose may be unreachable; move back toward the middle of the workspace. |
 | Gripper doesn't open/close | Hold R while pressing ZL/ZR. |
 | Arm creeps while R is held, sticks untouched | Stick drift. The SDL reader ignores deflections below 0.25. Recalibrate the sticks in the controller's system settings if drift exceeds that. |
 | No input at all, even with R held | macOS delivers controller input only to the foreground app. The SDL reader sets `SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS=1` to allow it while Terminal is in front. Close other apps that may hold the controller (Steam, emulators) and reconnect it. |
@@ -100,20 +110,23 @@ This prints what the reader sees for 15 seconds and does not open the serial
 port:
 
 ```bash
-.venv-gamepad/bin/python - <<'PY'
+uv run --no-project --python .venv-gamepad/bin/python python - <<'PY'
 import time
 from lerobot.teleoperators.gamepad.gamepad_utils import SDLGamepadController
 
 pad = SDLGamepadController()
 pad.start()
+pad.pose_control_enabled = True
 print("Connected:", pad.controller.name)
 end = time.time() + 15
 try:
     while time.time() < end:
         pad.update()
         dx, dy, dz = pad.get_deltas()
+        tilt, roll = pad.get_orientation_deltas()
         print(f"R={pad.should_intervene()!s:5} dx={dx:+.2f} dy={dy:+.2f} dz={dz:+.2f} "
-              f"gripper={pad.gripper_command():5}", end="\r", flush=True)
+              f"tilt={tilt:+.2f} roll={roll:+.2f} gripper={pad.gripper_command():5}",
+              end="\r", flush=True)
         time.sleep(0.05)
 finally:
     print()
@@ -122,4 +135,5 @@ PY
 ```
 
 Holding R should show `R=True`; the sticks should move `dx`, `dy`, `dz` toward
-±1.00; ZL and ZR should show `open` and `close`.
+±1.00. Holding L routes right-stick vertical to `tilt` instead of `dz`;
+right-stick horizontal changes `roll`. ZL and ZR should show `open` and `close`.

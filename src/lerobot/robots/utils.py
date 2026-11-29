@@ -22,6 +22,37 @@ from .config import RobotConfig
 from .robot import Robot
 
 
+def release_robot(robot: Robot) -> None:
+    """Release connected components even when a robot's startup only partially succeeded.
+
+    A follower reports ``is_connected=False`` if any camera failed, even when its bus and other
+    cameras are open. Honor the torque setting and finish camera cleanup if serial shutdown fails.
+    """
+    if robot.is_connected:
+        try:
+            robot.disconnect()
+            return
+        except Exception:
+            logging.exception("Robot disconnect failed; releasing its bus and cameras individually")
+    bus = getattr(robot, "bus", None)
+    if bus is not None and bus.is_connected:
+        try:
+            bus.disconnect(getattr(robot.config, "disable_torque_on_disconnect", True))
+        except Exception:
+            logging.exception("Disabling torque failed; closing the serial port anyway")
+            if bus.is_connected:
+                try:
+                    bus.disconnect(disable_torque=False)
+                except Exception:
+                    logging.exception("Failed to close the serial port")
+    for camera in getattr(robot, "cameras", {}).values():
+        if camera.is_connected:
+            try:
+                camera.disconnect()
+            except Exception:
+                logging.exception("Failed to disconnect camera %s", camera)
+
+
 def make_robot_from_config(config: RobotConfig) -> Robot:
     # TODO(Steven): Consider just using the make_device_from_device_class for all types
     if config.type == "koch_follower":
